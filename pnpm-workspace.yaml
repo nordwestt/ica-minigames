@@ -1,0 +1,4 @@
+minimumReleaseAgeExclude:
+  - vite@8.4.3
+  # Our own SDK: new releases are usable right away.
+  - '@immich-community-apps/*'

@@ -1,0 +1,26 @@
+{
+  "name": "ica-minigames",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Minigames: silly little games made from your own Immich photos and people.",
+  "scripts": {
+    "dev": "vite",
+    "mock": "node dev/mock-immich-people.ts",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --test 'src/**/*.test.ts'",
+    "build": "svelte-check --tsconfig ./tsconfig.json && vite build && ica-app validate dist",
+    "pack": "pnpm build && ica-app pack dist --out ica-app.zip"
+  },
+  "dependencies": {
+    "@immich-community-apps/sdk": "^1.0.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.0.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.3"
+  }
+}

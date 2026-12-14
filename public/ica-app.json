@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/immich-community-apps/ica/main/packages/manifest/ica-app.schema.json",
+  "id": "ica-minigames",
+  "name": "Minigames",
+  "version": "1.0.0",
+  "description": "Silly little games made from your own photos: put pictures in the right order, guess who has more photos, and unmask the mystery person.",
+  "author": "Immich Community Apps",
+  "license": "MIT",
+  "icon": "icon.svg",
+  "entry": "index.html",
+  "engines": { "ica": "^1.0.0", "immich": ">=3.0.0 <5.0.0" },
+  "permissions": {
+    "immich": ["asset.read", "asset.view", "person.read", "person.statistics", "face.read"]
+  },
+  "navigation": [
+    { "label": "Arcade", "path": "/" },
+    { "label": "Time Warp", "path": "/time-warp" },
+    { "label": "More or Fewer?", "path": "/more-or-fewer" },
+    { "label": "Mystery Mug", "path": "/mystery" }
+  ],
+  "settings": [
+    { "key": "minPhotos", "type": "number", "label": "People need at least this many photos to play", "description": "People with fewer photos are left out of the people games.", "default": 3, "min": 1, "max": 100 },
+    { "key": "sounds", "type": "boolean", "label": "Bleeps and bloops", "default": true },
+    { "key": "confetti", "type": "boolean", "label": "Confetti when you win", "default": true }
+  ]
+}

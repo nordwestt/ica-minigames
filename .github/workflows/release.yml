@@ -1,0 +1,60 @@
+# Publishes a GitHub release with the ica-app.zip asset that Immich Community Apps installs.
+#
+# Runs on every push to main. If "version" in public/ica-app.json has no release yet, it builds the app,
+# creates the tag v<version> and attaches ica-app.zip. To release, bump the version and push.
+# You can also run it by hand (Actions → Release → Run workflow) or push a v* tag yourself.
+name: Release
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: version
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          version=$(node -p 'require("./public/ica-app.json").version')
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in public/ica-app.json"; exit 1
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Bump \"version\" in public/ica-app.json to publish a new one."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Will publish $tag"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.skip == 'false'
+        with: { node-version: 26 }
+
+      - name: Build and pack
+        if: steps.version.outputs.skip == 'false'
+        run: |
+          npm install -g pnpm@12.5.1
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm exec ica-app check-tag "${{ steps.version.outputs.tag }}" dist
+          pnpm exec ica-app pack dist --out ica-app.zip
+
+      - name: Publish the release
+        if: steps.version.outputs.skip == 'false'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" ica-app.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Minigames ${{ steps.version.outputs.tag }}" --generate-notes

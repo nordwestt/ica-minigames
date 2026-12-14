@@ -1,0 +1,139 @@
+/**
+ * Pure game logic: no SDK, no DOM. Unit tested in logic.test.ts.
+ */
+
+export type Rng = () => number;
+
+/** Small, fast seeded PRNG (mulberry32). */
+export function seeded(seed: number): Rng {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function hash(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+export function shuffle<T>(xs: readonly T[], rng: Rng = Math.random): T[] {
+  const a = [...xs];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [a[i], a[j]] = [a[j]!, a[i]!];
+  }
+  return a;
+}
+
+export const pick = <T>(xs: readonly T[], rng: Rng = Math.random): T => xs[Math.floor(rng() * xs.length)]!;
+
+/** Local calendar day as YYYY-MM-DD (for the daily puzzle). */
+export function dayKey(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// ---------- Time Warp ----------
+
+export interface Dated { id: string; time: number }
+
+/**
+ * Picks `n` items whose times are at least `minGapMs` apart, spread over the whole range rather than bunched up.
+ * Relaxes the gap (halving it) until it can fill the round. Returns them in random order (the puzzle).
+ */
+export function pickSpread<T extends Dated>(pool: readonly T[], n: number, minGapMs: number, rng: Rng = Math.random): T[] | null {
+  const uniq = [...new Map(pool.map((p) => [p.id, p])).values()];
+  if (uniq.length < n) return null;
+  for (let gap = minGapMs; ; gap = Math.floor(gap / 2)) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const chosen: T[] = [];
+      for (const cand of shuffle(uniq, rng)) {
+        if (chosen.every((c) => Math.abs(c.time - cand.time) >= gap)) chosen.push(cand);
+        if (chosen.length === n) return shuffle(chosen, rng);
+      }
+    }
+    if (gap === 0) return null;
+  }
+}
+
+/** How many items sit in their right place. */
+export function correctPositions(guess: readonly string[], truth: readonly string[]): boolean[] {
+  return guess.map((id, i) => truth[i] === id);
+}
+
+/** Ids sorted oldest first (ties broken by id so the "right answer" is stable). */
+export function chronological<T extends Dated>(xs: readonly T[]): string[] {
+  return [...xs].sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)).map((x) => x.id);
+}
+
+export function roundScore(hits: boolean[]): number {
+  const n = hits.filter(Boolean).length;
+  return n * 100 + (n === hits.length ? 250 : 0);
+}
+
+// ---------- Mystery Mug ----------
+
+export type Verdict = "exact" | "close" | "far" | "unknown";
+export interface Clue { verdict: Verdict; /** Where the mystery person is, relative to the guess. */ dir: "up" | "down" | null }
+
+/** Compare two numbers. "close" means within `closeBy` (absolute) or `closeRatio` (relative to the secret). */
+export function compareNum(guess: number | null, secret: number | null, opts: { closeBy?: number; closeRatio?: number } = {}): Clue {
+  if (guess == null || secret == null) return { verdict: "unknown", dir: null };
+  if (guess === secret) return { verdict: "exact", dir: null };
+  const diff = Math.abs(guess - secret);
+  const close = (opts.closeBy !== undefined && diff <= opts.closeBy) || (opts.closeRatio !== undefined && diff <= Math.abs(secret) * opts.closeRatio);
+  return { verdict: close ? "close" : "far", dir: secret > guess ? "up" : "down" };
+}
+
+export function comparePlace(guess: { city: string | null; country: string | null } | null, secret: { city: string | null; country: string | null } | null): Clue {
+  if (!guess || !secret || (!guess.country && !guess.city) || (!secret.country && !secret.city)) return { verdict: "unknown", dir: null };
+  if (guess.city && guess.city === secret.city) return { verdict: "exact", dir: null };
+  if (guess.country && guess.country === secret.country) return { verdict: "close", dir: null };
+  return { verdict: "far", dir: null };
+}
+
+export function compareInitial(guess: string, secret: string): Clue {
+  const g = initial(guess), s = initial(secret);
+  if (g === s) return { verdict: "exact", dir: null };
+  return { verdict: "far", dir: s.localeCompare(g) > 0 ? "up" : "down" };
+}
+
+export const initial = (name: string) => (name.trim()[0] ?? "?").toLocaleUpperCase();
+
+export function ageOn(birthDate: string | null, on = new Date()): number | null {
+  if (!birthDate) return null;
+  const b = new Date(birthDate);
+  if (Number.isNaN(b.getTime())) return null;
+  let age = on.getFullYear() - b.getFullYear();
+  if (on.getMonth() < b.getMonth() || (on.getMonth() === b.getMonth() && on.getDate() < b.getDate())) age--;
+  return age;
+}
+
+/** Wordle-ish share line: 🟩 exact, 🟨 close, ⬛ otherwise. */
+export function emojiRow(clues: Clue[]): string {
+  return clues.map((c) => (c.verdict === "exact" ? "🟩" : c.verdict === "close" ? "🟨" : "⬛")).join("");
+}
+
+/** Blur for the mystery photo: very blurry at first, sharp once the game is over. */
+export function blurFor(guesses: number, max: number, done: boolean): number {
+  if (done) return 0;
+  const left = Math.max(0, max - guesses);
+  return Math.round(4 + 36 * (left / max) ** 1.5);
+}
+
+// ---------- More or Fewer ----------
+
+/** Picks the next challenger: not the current champion, preferably with a different count (ties are boring). */
+export function nextChallenger<T extends { id: string; photos: number }>(people: readonly T[], current: T, recent: readonly string[], rng: Rng = Math.random): T | null {
+  const others = people.filter((p) => p.id !== current.id);
+  if (!others.length) return null;
+  const fresh = others.filter((p) => !recent.includes(p.id));
+  const pool = fresh.length ? fresh : others;
+  const distinct = pool.filter((p) => p.photos !== current.photos);
+  return pick(distinct.length ? distinct : pool, rng);
+}
