@@ -2,7 +2,7 @@
 
 Silly little games made from your own Immich photos and people. An Immich Community App.
 
-- **⏳ Time Warp**: you get 4–6 random photos with no dates. Drag them (or nudge them with ◀ ▶) from oldest to newest, then **Lock it in**. Each photo flips to show ✓ or ✗ with its date, the row slides into the real order, and you get a comment on the photo you were most wrong about ("That one from 2014 is older than it looks 👴"). A game is 5 rounds. Easy, Medium and Hard control how far apart the dates are (years, months, days).
+- **⏳ Time Warp**: you get 4–6 random photos with no dates, fanned out in an angled 3D stack so you can see them all at once. Hover a photo to slide it out of the stack, click it to see it large (browse with ‹ › or ←/→; click it again to close, or drag it to move it in the stack), drag it to a new spot, or use the arrow keys. Put them from oldest to newest, then **Lock it in**. Only the order counts: the longest run of photos that's already in the right order gets ✓, so one misplaced photo costs one point instead of everything after it. Each photo shows ✓ or ✗ with its date, the stack slides into the real order, and you get a comment on the photo you were most wrong about ("That one from 2014 is older than it looks 👴"). A game is 5 rounds. Easy, Medium and Hard control how far apart the dates are (years, months, days).
 - **📈 More or Fewer?**: higher/lower with the people you've named. Does the challenger appear in more or fewer photos than the champion? Their count rolls up, the winner moves across, and you keep going until you've lost three ❤️. Keys: ↑/M and ↓/F.
 - **🕵️ Mystery Mug**: Wordle-style "guess who" with up to 8 guesses. Every guess gets clue tiles comparing that person to the mystery person: 📸 photo count, 🐣 first seen, 👋 last seen, 🎂 age (when birthdays are set), 📍 hangout (most common city in their recent photos) and 🔤 first letter. 🟩 means spot on, 🟨 close, and ⬆⬇ point towards the answer. A blurred polaroid of the mystery face gets sharper with every guess. There's one **Daily** suspect per day (progress survives a reload) and unlimited **Random** ones, with a streak and guess distribution.
 
@@ -33,7 +33,7 @@ Stack: Svelte 5 + Vite, with `connect()` from the SDK (about 38 KB gzipped in to
 |---|---|
 | `src/App.svelte` | In-app router: `/`, `/time-warp`, `/more-or-fewer`, `/mystery` |
 | `src/routes/Arcade.svelte` | Home screen with the three games and your records |
-| `src/routes/TimeWarp.svelte` | Chronological sorting game, with pointer dragging and a FLIP reveal |
+| `src/routes/TimeWarp.svelte` | Chronological sorting game in a 3D photo stack, with pointer dragging, a lightbox and a FLIP reveal |
 | `src/routes/MoreOrFewer.svelte` | Higher/lower with people's photo counts |
 | `src/routes/Mystery.svelte` | Guess-who with comparative clues, daily and random modes |
 | `src/components/Face.svelte` | A person's face cropped from one of their photos (falls back to their initial) |

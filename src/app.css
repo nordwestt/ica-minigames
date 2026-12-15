@@ -38,3 +38,9 @@
 @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.97); } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+
+/* Time Warp's card stack animates these one by one (see TimeWarp.svelte); registering them makes them animatable. */
+@property --pull { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --lift { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --shift { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --turn { syntax: "<angle>"; inherits: false; initial-value: 0deg; }

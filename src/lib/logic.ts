@@ -61,9 +61,28 @@ export function pickSpread<T extends Dated>(pool: readonly T[], n: number, minGa
   }
 }
 
-/** How many items sit in their right place. */
-export function correctPositions(guess: readonly string[], truth: readonly string[]): boolean[] {
-  return guess.map((id, i) => truth[i] === id);
+/**
+ * Which items are in the right order. The longest run of photos (not necessarily adjacent) that is already
+ * chronological counts as correct, so one misplaced photo costs one point instead of knocking everything else
+ * off its spot. Among equally long runs, the one with the most photos in their exact place wins.
+ */
+export function inOrder(guess: readonly string[], truth: readonly string[]): boolean[] {
+  const rank = guess.map((id) => truth.indexOf(id));
+  const n = rank.length;
+  // len[i] / exact[i]: longest increasing run ending at i, and how many exact positions it holds.
+  const len = Array<number>(n).fill(1), exact = rank.map((r, i): number => (r === i ? 1 : 0)), prev = Array<number>(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < i; j++) {
+      if (rank[j]! >= rank[i]!) continue;
+      const l = len[j]! + 1, e = exact[j]! + (rank[i] === i ? 1 : 0);
+      if (l > len[i]! || (l === len[i]! && e > exact[i]!)) { len[i] = l; exact[i] = e; prev[i] = j; }
+    }
+  }
+  let end = -1;
+  for (let i = 0; i < n; i++) if (end < 0 || len[i]! > len[end]! || (len[i] === len[end] && exact[i]! > exact[end]!)) end = i;
+  const ok = Array<boolean>(n).fill(false);
+  for (let i = end; i >= 0; i = prev[i]!) ok[i] = true;
+  return ok;
 }
 
 /** Ids sorted oldest first (ties broken by id so the "right answer" is stable). */

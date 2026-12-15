@@ -4,7 +4,7 @@
   import { flip } from "svelte/animate";
   import { ctx, navigate, settings } from "../lib/app.svelte.ts";
   import { assetDate, assetTime, randomPhotos } from "../lib/immich.ts";
-  import { chronological, correctPositions, pick, pickSpread, roundScore } from "../lib/logic.ts";
+  import { chronological, inOrder, pick, pickSpread, roundScore } from "../lib/logic.ts";
   import { saveScore } from "../lib/scores.ts";
   import { sfx } from "../lib/sound.ts";
   import { confetti } from "../lib/confetti.ts";
@@ -31,14 +31,15 @@
   let truth: string[] = [];
   let hits = $state<Record<string, boolean>>({});
   let shown = $state<Record<string, boolean>>({}); // which dates are revealed
-  let guessPos = $state<Record<string, number>>({});
   let roundPts = $state(0);
   let total = $state(0);
   let history = $state<boolean[][]>([]);
   let comment = $state("");
   let newBest = $state(false);
   let best = $state(0);
-  let zoomed = $state<Asset | null>(null);
+  let zoomedId = $state<string | null>(null);
+  const zoomIdx = $derived(zoomedId ? order.findIndex((a) => a.id === zoomedId) : -1);
+  const zoomed = $derived(zoomIdx >= 0 ? order[zoomIdx]! : null);
 
   const fmt = (a: Asset) => new Date(assetDate(a)).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   const year = (a: Asset) => new Date(assetDate(a)).getUTCFullYear();
@@ -56,7 +57,7 @@
 
   async function newRound() {
     phase = "loading";
-    hits = {}; shown = {}; comment = ""; roundPts = 0;
+    hits = {}; shown = {}; comment = ""; roundPts = 0; zoomedId = null;
     try {
       const { n, gap } = LEVELS[level];
       let fresh = pool.filter((a) => !used.has(a.id));
@@ -91,7 +92,7 @@
 
   function nudge(i: number, d: -1 | 1) {
     const j = i + d;
-    if (phase !== "playing" || j < 0 || j >= order.length) return;
+    if (phase !== "playing" || i < 0 || j < 0 || j >= order.length) return;
     const next = [...order];
     [next[i], next[j]] = [next[j]!, next[i]!];
     order = next;
@@ -103,12 +104,16 @@
   const els: Record<string, HTMLElement> = {};
   let dragId = $state<string | null>(null);
   let ghost = $state<{ x: number; y: number; w: number; h: number; a: Asset } | null>(null);
-  let pressed: { id: string; x: number; y: number; dx: number; dy: number } | null = null;
+  let pressed: { id: string; x: number; y: number; dx: number; dy: number; fromZoom: boolean } | null = null;
 
-  function down(e: PointerEvent, a: Asset) {
-    if (phase !== "playing" || e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
-    const r = els[a.id]!.getBoundingClientRect();
-    pressed = { id: a.id, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top };
+  // Press and release without moving = look closer (or, in the large view, close it again);
+  // press and move = drag to a new spot in the stack (from the large view too: it closes and the drag carries on).
+  function down(e: PointerEvent, a: Asset, fromZoom = false) {
+    if (phase === "loading" || phase === "revealing" || e.button !== 0) return;
+    const slot = els[a.id]!, r = slot.getBoundingClientRect();
+    // From the large view the small card isn't under the pointer, so hold it by its middle.
+    const [dx, dy] = fromZoom ? [slot.offsetWidth / 2, slot.offsetHeight / 2] : [e.clientX - r.left, e.clientY - r.top];
+    pressed = { id: a.id, x: e.clientX, y: e.clientY, dx, dy, fromZoom };
     e.preventDefault();
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
@@ -116,10 +121,11 @@
   }
 
   function move(e: PointerEvent) {
-    if (!pressed) return;
+    if (!pressed || phase !== "playing") return;
     if (!dragId) {
       if (Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) < 6) return;
       dragId = pressed.id;
+      zoomedId = null;
       sfx("pop");
     }
     const el = els[pressed.id]!;
@@ -144,7 +150,8 @@
     }
   }
 
-  function up() {
+  function up(e?: PointerEvent) {
+    if (e?.type === "pointerup" && pressed && !dragId) { zoomedId = pressed.fromZoom ? null : pressed.id; sfx("pop"); }
     pressed = null;
     dragId = null;
     ghost = null;
@@ -152,7 +159,34 @@
     removeEventListener("pointerup", up);
     removeEventListener("pointercancel", up);
   }
-  $effect(() => up);
+  $effect(() => () => up());
+
+  function cardKey(e: KeyboardEvent, i: number) {
+    if (zoomedId) return;
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); zoomedId = order[i]!.id; }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); void moveKeepingFocus(i, -1); }
+    else if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); void moveKeepingFocus(i, 1); }
+  }
+
+  // Reordering moves the DOM node, which drops focus: put it back so arrow keys can keep going.
+  async function moveKeepingFocus(i: number, d: -1 | 1) {
+    const id = order[i]!.id;
+    nudge(i, d);
+    await tick();
+    els[id]?.querySelector<HTMLElement>(".card")?.focus();
+  }
+
+  function browse(d: -1 | 1) {
+    if (zoomIdx < 0) return;
+    zoomedId = order[(zoomIdx + d + order.length) % order.length]!.id;
+  }
+
+  function windowKey(e: KeyboardEvent) {
+    if (!zoomedId) return;
+    if (e.key === "Escape") zoomedId = null;
+    else if (e.key === "ArrowLeft") browse(-1);
+    else if (e.key === "ArrowRight") browse(1);
+  }
 
   // ---------- reveal ----------
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -160,9 +194,9 @@
   async function lockIn() {
     if (phase !== "playing") return;
     phase = "revealing";
+    zoomedId = null;
     const ids = order.map((a) => a.id);
-    const h = correctPositions(ids, truth);
-    guessPos = Object.fromEntries(ids.map((id, i) => [id, i]));
+    const h = inOrder(ids, truth);
     for (let i = 0; i < ids.length; i++) {
       await wait(380);
       shown[ids[i]!] = true;
@@ -174,9 +208,11 @@
     const byId = new Map(order.map((a) => [a.id, a]));
     order = truth.map((id) => byId.get(id)!);
     if (!h.every(Boolean)) sfx("whoosh");
+    // History in stack order (oldest first) reads more naturally on the results screen.
+    const okById = Object.fromEntries(ids.map((id, i) => [id, h[i]!]));
     roundPts = roundScore(h);
     total += roundPts;
-    history = [...history, h];
+    history = [...history, truth.map((id) => okById[id]!)];
     comment = commentFor(h, ids);
     await tick();
     phase = "revealed";
@@ -189,13 +225,13 @@
   function commentFor(h: boolean[], guess: string[]): string {
     const n = h.filter(Boolean).length;
     if (n === h.length) return pick(["Time Lord! 🧙 Perfect order.", "Flawless. Do you have a calendar for a brain? 📅", "Perfect! The photos are impressed. 🤩"]);
-    // The photo that was furthest from home.
+    // The out-of-order photo that was furthest from home.
     let worst = guess[0]!, dist = -1;
-    guess.forEach((id, i) => { const d = Math.abs(truth.indexOf(id) - i); if (d > dist) { dist = d; worst = id; } });
+    guess.forEach((id, i) => { const d = Math.abs(truth.indexOf(id) - i); if (!h[i] && d > dist) { dist = d; worst = id; } });
     const a = order.find((x) => x.id === worst)!;
     const older = truth.indexOf(worst) < guess.indexOf(worst);
     const twist = older ? `That one from ${year(a)} is older than it looks. 👴` : `That one from ${year(a)} is fresher than you thought. 🌱`;
-    if (n === 0) return `${pick(["Bold strategy: total chaos. 🌪️", "Did you shuffle them on purpose? 😅", "Time is a construct anyway. 🫠"])} ${twist}`;
+    if (n <= 1) return `${pick(["Bold strategy: total chaos. 🌪️", "Did you shuffle them on purpose? 😅", "Time is a construct anyway. 🫠"])} ${twist}`;
     return `${pick(["So close!", "Not bad!", "Respectable time-travelling.", "Your memory is… mostly working."])} ${twist}`;
   }
 
@@ -221,7 +257,7 @@
   <header class="game-top">
     <div>
       <h1>⏳ Time <span class="grad">Warp</span></h1>
-      <p class="ica-muted">Drag the photos from <b>oldest</b> to <b>newest</b>.</p>
+      <p class="ica-muted">Put the photos in order from <b>oldest</b> to <b>newest</b>.</p>
     </div>
     <div class="ica-row">
       <div class="levels" role="group" aria-label="Difficulty">
@@ -256,30 +292,26 @@
     </div>
   {:else}
     <div class="axis" aria-hidden="true"><span>🦕 Oldest</span><span class="line"></span><span>Newest 🚀</span></div>
-    <div class="grid" bind:this={grid} style:--n={order.length}>
+    <div class="stack" class:frozen={!!dragId || !!zoomedId} bind:this={grid} style:--n={order.length} role="list" aria-label="Photos, oldest first">
       {#each order as a, i (a.id)}
-        <div class="slot" bind:this={els[a.id]} animate:flip={{ duration: 320 }}
+        <div class="slot" role="listitem" style:z-index={i + 1} bind:this={els[a.id]} animate:flip={{ duration: 320 }}
           class:dragging={dragId === a.id} class:hit={shown[a.id] && hits[a.id]} class:miss={shown[a.id] && !hits[a.id]}>
-          <div class="photo" role="listitem" aria-label="Photo {i + 1}" onpointerdown={(e) => down(e, a)} class:grab={phase === "playing"}>
-            <img src={c.immich.assets.thumbnailUrl(a.id, "preview")} alt="Photo {i + 1}" draggable="false" />
-            <span class="num">{i + 1}</span>
-            <button type="button" class="zoom" title="Look closer" aria-label="Look closer at photo {i + 1}" onclick={() => (zoomed = a)}>🔍</button>
+          <div class="card" class:grab={phase === "playing"} role="button" tabindex="0"
+            aria-label="Photo {i + 1}{shown[a.id] ? `, ${fmt(a)}, ${hits[a.id] ? "in order" : "out of order"}` : ""}. Enter to look closer{phase === 'playing' ? ', arrow keys to move' : ''}."
+            onpointerdown={(e) => down(e, a)} onkeydown={(e) => cardKey(e, i)}>
+            <img src={c.immich.assets.thumbnailUrl(a.id, "preview")} alt="" draggable="false" />
+            <span class="label">{i + 1}</span>
             {#if shown[a.id]}
               <span class="mark" aria-hidden="true">{hits[a.id] ? "✓" : "✗"}</span>
               <span class="date">{fmt(a)}</span>
             {/if}
           </div>
-          {#if phase === "playing"}
-            <div class="nudges">
-              <button type="button" class="nudge" aria-label="Move photo {i + 1} earlier" disabled={i === 0} onclick={() => nudge(i, -1)}>◀</button>
-              <button type="button" class="nudge" aria-label="Move photo {i + 1} later" disabled={i === order.length - 1} onclick={() => nudge(i, 1)}>▶</button>
-            </div>
-          {:else if phase === "revealed" && !hits[a.id]}
-            <p class="was ica-muted">you said #{(guessPos[a.id] ?? 0) + 1}</p>
-          {/if}
         </div>
       {/each}
     </div>
+    {#if phase === "playing"}
+      <p class="hint ica-muted">Hover to pull a photo out · click to look closer · drag to move it</p>
+    {/if}
 
     <div class="actions">
       {#if phase === "playing"}
@@ -296,19 +328,25 @@
 </div>
 
 {#if ghost}
-  <div class="ghost" style:left="{ghost.x}px" style:top="{ghost.y}px" style:width="{ghost.w}px" style:height="{ghost.w}px">
+  <div class="ghost" style:left="{ghost.x}px" style:top="{ghost.y}px" style:width="{ghost.w}px" style:height="{ghost.h}px">
     <img src={c.immich.assets.thumbnailUrl(ghost.a.id, "preview")} alt="" />
   </div>
 {/if}
 
 {#if zoomed}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="lightbox" onclick={() => (zoomed = null)}>
-    <img src={c.immich.assets.thumbnailUrl(zoomed.id, "preview")} alt="Enlarged" />
-    <button type="button" class="ica-btn" onclick={() => (zoomed = null)}>Close</button>
+  <div class="lightbox" tabindex="-1" onclick={(e) => e.target === e.currentTarget && (zoomedId = null)} role="dialog" aria-modal="true" aria-label="Photo {zoomIdx + 1} of {order.length}">
+    <button type="button" class="arrow prev" aria-label="Previous photo" onclick={() => browse(-1)}>‹</button>
+    {#key zoomed.id}
+      <img src={c.immich.assets.thumbnailUrl(zoomed.id, "preview")} alt="Photo {zoomIdx + 1}, enlarged" draggable="false"
+        class:grab={phase === "playing"} title={phase === "playing" ? "Click to close, drag to move it in the stack" : "Click to close"}
+        onpointerdown={(e) => down(e, zoomed, true)} />
+    {/key}
+    <button type="button" class="arrow next" aria-label="Next photo" onclick={() => browse(1)}>›</button>
+    {#if shown[zoomed.id]}<p class="lb-date">{fmt(zoomed)}</p>{/if}
   </div>
 {/if}
-<svelte:window onkeydown={(e) => e.key === "Escape" && (zoomed = null)} />
+<svelte:window onkeydown={windowKey} />
 
 <style>
   .levels { display: inline-flex; padding: 4px; border-radius: 999px; background: var(--ica-surface); border: 1px solid var(--ica-border); }
@@ -319,41 +357,89 @@
   .line { flex: 1; height: 4px; border-radius: 4px; background: linear-gradient(90deg, var(--g-a), var(--g-b)); position: relative; }
   .line::after { content: ""; position: absolute; right: -2px; top: -5px; border: 7px solid transparent; border-left: 10px solid var(--g-b); border-right: 0; }
 
-  .grid { position: relative; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 14px; }
-  @media (max-width: 760px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-  @media (max-width: 460px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .slot { display: flex; flex-direction: column; gap: 6px; animation: rise .4s both cubic-bezier(.3, 1.4, .5, 1); }
-  .photo { position: relative; aspect-ratio: 1; border-radius: 16px; overflow: hidden; background: var(--ica-surface); box-shadow: 0 2px 10px rgb(0 0 0 / .12); touch-action: none; transition: transform .2s, box-shadow .2s, opacity .2s; }
-  .grab { cursor: grab; }
-  .grab:hover { transform: translateY(-3px) rotate(-1deg); box-shadow: 0 8px 22px var(--g-glow); }
-  .photo img { width: 100%; height: 100%; object-fit: cover; display: block; user-select: none; -webkit-user-drag: none; pointer-events: none; }
-  .dragging .photo { opacity: .25; outline: 3px dashed var(--g-a); outline-offset: -3px; transform: none; box-shadow: none; }
-  .num { position: absolute; top: 8px; left: 8px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; color: #fff; background: linear-gradient(135deg, var(--g-a), var(--g-b)); box-shadow: 0 2px 6px rgb(0 0 0 / .25); }
-  .zoom { position: absolute; top: 6px; right: 6px; border: 0; border-radius: 50%; width: 30px; height: 30px; background: rgb(0 0 0 / .45); cursor: pointer; opacity: 0; transition: opacity .15s; font-size: .85rem; }
-  .photo:hover .zoom, .zoom:focus-visible { opacity: 1; }
-  @media (hover: none) { .zoom { opacity: .85; } }
-  .mark { position: absolute; inset: 0; display: grid; place-items: center; font-size: 3.4rem; font-weight: 900; color: #fff; text-shadow: 0 3px 12px rgb(0 0 0 / .4); animation: pop .4s both; }
-  .hit .photo { box-shadow: 0 0 0 4px var(--good), 0 6px 18px rgb(0 0 0 / .15); }
-  .miss .photo { box-shadow: 0 0 0 4px var(--bad), 0 6px 18px rgb(0 0 0 / .15); animation: wobble .45s; }
-  .hit .mark { background: color-mix(in srgb, var(--good) 35%, transparent); }
-  .miss .mark { background: color-mix(in srgb, var(--bad) 35%, transparent); }
-  .date { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 8px 7px; text-align: center; font-weight: 800; color: #fff; background: linear-gradient(transparent, rgb(0 0 0 / .7)); animation: rise .3s both; }
-  .nudges { display: flex; justify-content: center; gap: 6px; }
-  .nudge { border: 1px solid var(--ica-border); background: var(--ica-surface); color: var(--ica-fg); border-radius: 999px; width: 38px; height: 28px; cursor: pointer; font-size: .8rem; }
-  .nudge:hover:not(:disabled) { border-color: var(--g-a); color: var(--g-a); }
-  .nudge:disabled { opacity: .3; cursor: default; }
-  .was { text-align: center; margin: 0; font-size: .82rem; }
+  /* The photos stand in an angled 3D stack, overlapping like cards in a file browser: you see all of them at once,
+     and hovering one slides it out of the stack (its neighbours make room). */
+  .stack {
+    --tilt: 30deg; --overlap: .36;
+    container-type: inline-size; position: relative; display: flex; justify-content: center; padding: 70px 0 46px; margin-inline: -16px;
+    background: radial-gradient(60% 70% at 50% 60%, color-mix(in srgb, var(--g-a) 16%, transparent), transparent 70%);
+  }
+  .slot {
+    /* Card width so that n cards, each overlapping the previous by --overlap, fill the row (cqw = the stack's width),
+       leaving .3 of a card spare so neighbours have room to slide aside on hover without leaving the page. */
+    --w: min(440px, 48vh, calc((100cqw - 24px) / (1.3 + (var(--n) - 1) * (1 - var(--overlap)))));
+    position: relative; flex: none; width: var(--w); aspect-ratio: 3 / 4; animation: rise .4s both cubic-bezier(.3, 1.4, .5, 1); }
+  @media (max-width: 600px) { .stack { --overlap: .56; --tilt: 30deg; padding-block: 50px 34px; margin-inline: -10px; } .slot { aspect-ratio: 3 / 4.6; } }
+  .slot + .slot { margin-left: calc(var(--w) * var(--overlap) * -1); }
+  /* --pull (up out of the stack), --lift (towards you), --turn and --shift are registered in app.css so each can be
+     animated on its own timing: hovering pulls the card up first and then turns it to face you; leaving does the
+     reverse (turn back, then slide down into the stack). */
+  .card {
+    --shift: 0px; --lift: 0px; --pull: 0px; --turn: var(--tilt);
+    position: absolute; inset: 0; border-radius: 14px; overflow: hidden; background: var(--ica-surface); touch-action: none; outline-offset: 4px;
+    border: 1px solid rgb(255 255 255 / .28);
+    box-shadow: -14px 18px 34px rgb(0 0 0 / .32), -2px 2px 6px rgb(0 0 0 / .2);
+    transform: perspective(1300px) translateX(var(--shift)) translateY(var(--pull)) translateZ(var(--lift)) rotateY(var(--turn));
+    transition: --pull .3s cubic-bezier(.4, 0, .6, 1) .16s, --lift .3s ease-in, --turn .32s ease-in, --shift .4s cubic-bezier(.3, 1.3, .5, 1),
+      box-shadow .3s, opacity .2s, filter .3s;
+    cursor: zoom-in;
+  }
+  .card.grab { cursor: grab; }
+  /* A glassy sheen across the face. */
+  .card::before {
+    content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+    background: linear-gradient(115deg, rgb(255 255 255 / .22), transparent 35%, transparent 70%, rgb(0 0 0 / .18));
+  }
+  /* Hover (or keyboard focus): pull the card out towards you and turn it to face you; neighbours slide aside. */
+  .stack:not(.frozen) .slot:is(:hover, :has(.card:focus-visible)) { z-index: 100 !important; }
+  .stack:not(.frozen) .slot:is(:hover, :has(.card:focus-visible)) .card {
+    /* Up and out with a little overshoot, then (after a beat) towards you and face-on with a springy settle. */
+    --pull: calc(var(--w) * -.2); --lift: 110px; --turn: 4deg;
+    box-shadow: -10px 30px 54px rgb(0 0 0 / .42), 0 0 0 2px var(--g-glow);
+    transition: --pull .32s cubic-bezier(.3, 1.9, .55, 1), --lift .5s cubic-bezier(.25, 1.35, .45, 1) .2s, --turn .55s cubic-bezier(.25, 1.4, .45, 1) .2s,
+      --shift .4s cubic-bezier(.3, 1.3, .5, 1) .06s, box-shadow .4s .1s, opacity .2s, filter .3s;
+  }
+  .stack:not(.frozen) .slot:is(:hover, :has(.card:focus-visible)) ~ .slot .card { --shift: calc(var(--w) * .16); }
+  .stack:not(.frozen) .slot:has(~ .slot:is(:hover, :has(.card:focus-visible))) .card { --shift: calc(var(--w) * -.12); filter: brightness(.88); }
+  .card:focus-visible { outline: 3px solid var(--g-a); }
+  .card img { width: 100%; height: 100%; object-fit: cover; display: block; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+  .dragging .card { opacity: .25; box-shadow: none; outline: 3px dashed var(--g-a); outline-offset: -3px; }
+  .label {
+    position: absolute; z-index: 2; top: 10px; left: 10px; min-width: 28px; height: 28px; padding: 0 8px; border-radius: 6px;
+    display: grid; place-items: center; font-weight: 800; color: #fff; background: linear-gradient(135deg, var(--g-a), var(--g-b)); box-shadow: 0 2px 6px rgb(0 0 0 / .3);
+  }
+  .mark { position: absolute; z-index: 2; inset: 0; display: grid; place-items: center; font-size: 3.4rem; font-weight: 900; color: #fff; text-shadow: 0 3px 12px rgb(0 0 0 / .4); animation: pop .4s both; }
+  .hit .card { border-color: var(--good); box-shadow: 0 0 0 3px var(--good), -14px 18px 34px rgb(0 0 0 / .32); }
+  .miss .card { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad), -14px 18px 34px rgb(0 0 0 / .32); }
+  .miss { animation: wobble .45s; }
+  .hit .mark { background: color-mix(in srgb, var(--good) 18%, transparent); }
+  .miss .mark { background: color-mix(in srgb, var(--bad) 18%, transparent); }
+  /* The ✓/✗ and the date sit in the part of the card the next one doesn't cover (the last card is fully visible). */
+  .mark, .date { --visible: calc((1 - var(--overlap)) * 100%); }
+  .slot:last-child :is(.mark, .date) { --visible: 100%; }
+  .mark { right: auto; width: var(--visible); }
+  .date { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; padding: 22px calc(100% - var(--visible) + 6px) 9px 8px; text-align: center; font-weight: 800; font-size: .92rem; color: #fff; background: linear-gradient(transparent, rgb(0 0 0 / .75)); animation: rise .3s both; }
+  .hint { text-align: center; margin: 14px 0 0; font-size: .9rem; }
 
   .actions { text-align: center; margin: 26px 0 10px; min-height: 120px; }
   .comment { font-size: 1.15rem; font-weight: 700; margin: 0 0 4px; animation: rise .4s both; }
   .pts { margin: 0 0 14px; color: var(--ica-muted); }
   .pts b { color: var(--g-a); font-size: 1.2rem; }
 
-  .ghost { position: fixed; z-index: 50; pointer-events: none; border-radius: 16px; overflow: hidden; transform: rotate(4deg) scale(1.06); box-shadow: 0 18px 40px rgb(0 0 0 / .35); }
+  .ghost { position: fixed; z-index: 1100; pointer-events: none; border-radius: 14px; overflow: hidden; transform: perspective(1300px) rotateY(12deg) scale(1.06); box-shadow: 0 18px 40px rgb(0 0 0 / .35); }
   .ghost img { width: 100%; height: 100%; object-fit: cover; }
 
-  .lightbox { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / .8); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 20px; animation: rise .2s; }
-  .lightbox img { max-width: 100%; max-height: 80vh; border-radius: 12px; box-shadow: 0 20px 50px rgb(0 0 0 / .5); }
+  /* Above the stack, whose hovered card is raised to z-index 100. */
+  .lightbox { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / .85); display: flex; align-items: center; justify-content: center; padding: 24px 72px; animation: rise .2s; cursor: zoom-out; }
+  /* Fill the space (scaling small previews up too); drop-shadow follows the photo itself, not the letterboxed box. */
+  .lightbox > img { width: 100%; height: 100%; min-height: 0; object-fit: contain; filter: drop-shadow(0 20px 40px rgb(0 0 0 / .5)); animation: pop .25s both; touch-action: none; user-select: none; -webkit-user-drag: none; }
+  .lightbox > img.grab { cursor: grab; }
+  .arrow { position: absolute; top: 50%; translate: 0 -50%; width: 48px; height: 64px; border: 0; border-radius: 12px; background: rgb(255 255 255 / .12); color: #fff; font-size: 2.2rem; line-height: 1; cursor: pointer; }
+  .arrow:hover { background: rgb(255 255 255 / .24); }
+  .prev { left: 10px; }
+  .next { right: 10px; }
+  .lb-date { position: absolute; bottom: 14px; left: 50%; translate: -50% 0; margin: 0; padding: 6px 14px; border-radius: 999px; background: rgb(0 0 0 / .55); color: #fff; font-weight: 800; }
+  @media (max-width: 500px) { .lightbox { padding: 70px 12px; } .arrow { top: auto; bottom: 18px; translate: none; width: 40px; height: 44px; } }
 
   .over { max-width: 520px; margin: 10px auto; text-align: center; padding: 30px 24px; border-radius: 24px; animation: rise .4s both; }
   .big-emoji { font-size: 4rem; display: block; animation: pop .5s both; }

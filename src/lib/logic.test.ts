@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ageOn, blurFor, chronological, compareInitial, compareNum, comparePlace, correctPositions, emojiRow, nextChallenger, pickSpread, roundScore, seeded, shuffle } from "./logic.ts";
+import { ageOn, blurFor, chronological, compareInitial, compareNum, comparePlace, inOrder, emojiRow, nextChallenger, pickSpread, roundScore, seeded, shuffle } from "./logic.ts";
 
 const DAY = 86_400_000;
 
@@ -33,7 +33,14 @@ test("chronological order and scoring", () => {
   const xs = [{ id: "c", time: 3 }, { id: "a", time: 1 }, { id: "b", time: 2 }];
   const truth = chronological(xs);
   assert.deepEqual(truth, ["a", "b", "c"]);
-  assert.deepEqual(correctPositions(["a", "c", "b"], truth), [true, false, false]);
+  // One photo out of place costs one, not everything after it.
+  assert.deepEqual(inOrder(["b", "c", "a"], truth), [true, true, false]);
+  assert.deepEqual(inOrder(["c", "a", "b"], truth), [false, true, true]);
+  assert.deepEqual(inOrder(["a", "b", "c"], truth), [true, true, true]);
+  assert.deepEqual(inOrder(["c", "b", "a"], truth).filter(Boolean).length, 1);
+  // Ties prefer the run with photos in their exact spot: truth abcde, guess "a c b d e" → a, d, e plus one of b/c.
+  assert.deepEqual(inOrder(["a", "c", "b", "d", "e"], ["a", "b", "c", "d", "e"]).filter(Boolean).length, 4);
+  assert.deepEqual(inOrder(["e", "a", "b", "c", "d"], ["a", "b", "c", "d", "e"]), [false, true, true, true, true]);
   assert.equal(roundScore([true, true, true]), 550);
   assert.equal(roundScore([true, false, false]), 100);
 });
