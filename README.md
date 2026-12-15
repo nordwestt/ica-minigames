@@ -45,6 +45,10 @@ Stack: Svelte 5 + Vite, with `connect()` from the SDK (about 38 KB gzipped in to
 
 `.github/workflows/release.yml` works the same way as Album Wizard's. Every push to `main` checks `version` in `public/ica-app.json`, and if there's no release `v<version>` yet it builds, tags and attaches `ica-app.zip`. To ship an update, bump `version` (and `package.json` to match) and push.
 
+The repository has the `immich-community-app` topic, so the app is listed in every ICA's App Store. The
+[registry](https://github.com/nordwestt/immich-community-apps/tree/main/registry) picks up a new release within a
+day. The release workflow warns if the topic goes missing.
+
 ## Platform notes (for the ICA maintainers)
 
 1. **Person thumbnails aren't proxied.** `/app-media` only serves `assets/:id/thumbnail`, so apps can't show `GET /people/:id/thumbnail`. This app crops faces out of photo previews instead (`Face.svelte`). An `assets.personThumbnailUrl(id)` helper would be simpler and cheaper.
