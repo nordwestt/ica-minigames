@@ -361,15 +361,19 @@
      and hovering one slides it out of the stack (its neighbours make room). */
   .stack {
     --tilt: 30deg; --overlap: .36;
+    /* Height taken by everything that isn't a card (header, timeline, the stack's padding, hint, the Lock it in button),
+       so the whole round fits in the frame. --ar is a card's width/height; the .9 allows for the 3D tilt making the near
+       edge look taller. */
+    --chrome: 470px; --ar: .75;
     container-type: inline-size; position: relative; display: flex; justify-content: center; padding: 70px 0 46px; margin-inline: -16px;
     background: radial-gradient(60% 70% at 50% 60%, color-mix(in srgb, var(--g-a) 16%, transparent), transparent 70%);
   }
   .slot {
     /* Card width so that n cards, each overlapping the previous by --overlap, fill the row (cqw = the stack's width),
        leaving .3 of a card spare so neighbours have room to slide aside on hover without leaving the page. */
-    --w: min(440px, 48vh, calc((100cqw - 24px) / (1.3 + (var(--n) - 1) * (1 - var(--overlap)))));
+    --w: min(440px, max(130px, calc((100dvh - var(--chrome)) * var(--ar) * .9)), calc((100cqw - 24px) / (1.3 + (var(--n) - 1) * (1 - var(--overlap)))));
     position: relative; flex: none; width: var(--w); aspect-ratio: 3 / 4; animation: rise .4s both cubic-bezier(.3, 1.4, .5, 1); }
-  @media (max-width: 600px) { .stack { --overlap: .56; --tilt: 30deg; padding-block: 50px 34px; margin-inline: -10px; } .slot { aspect-ratio: 3 / 4.6; } }
+  @media (max-width: 600px) { .stack { --overlap: .56; --tilt: 30deg; --ar: calc(3 / 4.6); --chrome: 440px; padding-block: 50px 34px; margin-inline: -10px; } .slot { aspect-ratio: 3 / 4.6; } }
   .slot + .slot { margin-left: calc(var(--w) * var(--overlap) * -1); }
   /* --pull (up out of the stack), --lift (towards you), --turn and --shift are registered in app.css so each can be
      animated on its own timing: hovering pulls the card up first and then turns it to face you; leaving does the
@@ -421,7 +425,10 @@
   .date { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; padding: 22px calc(100% - var(--visible) + 6px) 9px 8px; text-align: center; font-weight: 800; font-size: .92rem; color: #fff; background: linear-gradient(transparent, rgb(0 0 0 / .75)); animation: rise .3s both; }
   .hint { text-align: center; margin: 14px 0 0; font-size: .9rem; }
 
-  .actions { text-align: center; margin: 26px 0 10px; min-height: 120px; }
+  /* Pinned to the bottom of the frame, so on a very short window (where the cards hit their minimum size) the button is
+     still reachable without scrolling. Above the stack, whose hovered card is raised to z-index 100. */
+  .actions { position: sticky; bottom: 0; z-index: 150; text-align: center; margin: 12px 0 0; padding: 14px 0 12px; min-height: 96px;
+    background: linear-gradient(transparent, var(--ica-bg) 30%); }
   .comment { font-size: 1.15rem; font-weight: 700; margin: 0 0 4px; animation: rise .4s both; }
   .pts { margin: 0 0 14px; color: var(--ica-muted); }
   .pts b { color: var(--g-a); font-size: 1.2rem; }
