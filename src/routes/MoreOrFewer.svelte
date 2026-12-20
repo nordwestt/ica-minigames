@@ -2,7 +2,10 @@
   import { onMount } from "svelte";
   import { ctx, navigate, settings } from "../lib/app.svelte.ts";
   import { players, portrait, type Player } from "../lib/immich.ts";
-  import { nextChallenger, pick } from "../lib/logic.ts";
+  import { activeFilters, nextChallenger, pick, visiblePeople } from "../lib/logic.ts";
+  import { filters, loadFilters } from "../lib/filters.svelte.ts";
+  import FilterButton from "../components/FilterButton.svelte";
+  import FilterPanel from "../components/FilterPanel.svelte";
   import { getRecord, saveScore } from "../lib/scores.ts";
   import { sfx } from "../lib/sound.ts";
   import { confetti } from "../lib/confetti.ts";
@@ -25,18 +28,26 @@
   let newBest = $state(false);
   let recent: string[] = [];
   let slide = $state(0); // bumps to re-run the entrance animation
+  let showFilters = $state(false);
+  let everyone = $state<Player[]>([]);
 
   onMount(() => {
     c.ui.setTitle("More or Fewer?");
     void getRecord("more-or-fewer").then((r) => (best = r.best));
-    players()
-      .then((ps) => {
-        people = ps.filter((p) => p.photos >= settings().minPhotos);
-        if (people.length < 2) { phase = "few"; return; }
-        start();
+    Promise.all([players(), loadFilters()])
+      .then(([ps]) => {
+        everyone = ps.filter((p) => p.photos >= settings().minPhotos);
+        setup();
       })
       .catch((e) => { error = describeError(e); phase = "error"; });
   });
+
+  /** The pool is everyone with enough photos who isn't filtered out. Changing it starts a new game. */
+  function setup() {
+    people = visiblePeople(everyone, filters.value);
+    if (people.length < 2) { phase = "few"; return; }
+    start();
+  }
 
   function start() {
     score = 0; lives = LIVES; newBest = false; recent = [];
@@ -115,11 +126,14 @@
       <h1>📈 More or <span class="grad">Fewer?</span></h1>
       <p class="ica-muted">Does the new challenger appear in more or fewer photos?</p>
     </div>
-    {#if phase === "guess" || phase === "reveal"}
+    {#if phase === "guess" || phase === "reveal" || phase === "few"}
       <div class="ica-row">
+        <FilterButton mode="people" onclick={() => (showFilters = true)} />
+        {#if phase !== "few"}
         <span class="pill" aria-label="{lives} lives left">{#each Array(LIVES) as _, i (i)}<span class="heart" class:lost={i >= lives}>{i < lives ? "❤️" : "🖤"}</span>{/each}</span>
         <span class="pill">🔥 {score}</span>
         {#if best}<span class="pill ica-muted">🏆 {best}</span>{/if}
+        {/if}
       </div>
     {/if}
   </header>
@@ -132,7 +146,12 @@
     <div class="center-msg">
       <span class="emoji">🤷</span>
       <p><b>Not enough people to compare yet.</b></p>
-      <p class="ica-muted">Name at least two people in Immich (People → click a face → add a name) and come back.</p>
+      {#if everyone.length >= 2 && activeFilters(filters.value, "people")}
+        <p class="ica-muted">Your filters leave out too many people. This game needs at least two.</p>
+        <button type="button" class="ica-btn fun" onclick={() => (showFilters = true)}>🎛️ Change filters</button>
+      {:else}
+        <p class="ica-muted">Name at least two people in Immich (People → click a face → add a name) and come back.</p>
+      {/if}
     </div>
   {:else if phase === "over"}
     <div class="over ica-card">
@@ -179,8 +198,12 @@
   {/if}
 </div>
 
+{#if showFilters}
+  <FilterPanel mode="people" need={2} onclose={() => (showFilters = false)} onapply={setup} />
+{/if}
+
 <svelte:window onkeydown={(e) => {
-  if (phase !== "guess") return;
+  if (phase !== "guess" || showFilters || e.target instanceof HTMLInputElement) return;
   if (e.key === "ArrowUp" || e.key === "m") guess(true);
   if (e.key === "ArrowDown" || e.key === "f") guess(false);
 }} />

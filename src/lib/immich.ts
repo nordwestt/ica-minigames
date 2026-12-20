@@ -1,6 +1,6 @@
 import type { Asset, Person } from "@immich-community-apps/sdk";
 import { ctx } from "./app.svelte.ts";
-import { shuffle } from "./logic.ts";
+import { photoSearch, shuffle, type Filters } from "./logic.ts";
 
 /** A named person with the facts the games need. Details load lazily. */
 export interface Player {
@@ -160,22 +160,81 @@ export function portrait(personId: string, variant = 0): Promise<Portrait | null
 
 // ---------- random photos (Time Warp) ----------
 
-/** A pool of random photos with dates. Uses /search/random; falls back to random time windows. */
-export async function randomPhotos(count = 120): Promise<Asset[]> {
+const imageOk = (a: Asset) => a.type === "IMAGE" && !Number.isNaN(assetTime(a)) && !a.isTrashed && !a.isArchived;
+
+/**
+ * A pool of random photos with dates that match the filters' search part (years, country, favourites, featured
+ * people). Photos come with their people when Immich provides them, so `allowedPhoto` can check the rest.
+ * Uses /search/random; falls back to random time windows over metadata search.
+ */
+export async function randomPhotos(count: number, f: Filters): Promise<Asset[]> {
   const im = ctx().immich;
-  const usable = (xs: Asset[]) => xs.filter((a) => a.type === "IMAGE" && !Number.isNaN(assetTime(a)) && !a.isTrashed && !a.isArchived);
+  const base = { type: "IMAGE" as const, withPeople: true, ...photoSearch(f) };
+  const filtered = Object.keys(photoSearch(f)).length > 0 || f.people.length > 0;
+  // Immich's personIds means "all of these people", and Time Warp wants "any of them": one search per person.
+  const groups: { personIds?: string[] }[] = f.people.length ? f.people.map((id) => ({ personIds: [id] })) : [{}];
+  const per = Math.max(30, Math.ceil(count / groups.length));
+  const dedupe = (xs: Asset[]) => [...new Map(xs.filter(imageOk).map((a) => [a.id, a])).values()];
   try {
-    const r = await im.request<Asset[]>("POST", "/search/random", { body: { size: count, type: "IMAGE" } });
-    if (Array.isArray(r) && usable(r).length >= 12) return usable(r);
+    const pages = await Promise.all(groups.map((g) => im.request<Asset[]>("POST", "/search/random", { body: { ...base, ...g, size: per } })));
+    if (pages.every(Array.isArray)) {
+      const all = dedupe(pages.flat());
+      // A narrow filter can genuinely match only a few photos; unfiltered, a tiny answer means the endpoint is off.
+      if (all.length >= 12 || filtered) return all;
+    }
   } catch { /* fall back */ }
-  const [oldest, newest] = await Promise.all([
-    im.search.metadata({ type: "IMAGE", order: "asc", size: 1 }),
-    im.search.metadata({ type: "IMAGE", order: "desc", size: 1 }),
-  ]);
-  const lo = oldest.items[0] ? assetTime(oldest.items[0]) : 0;
-  const hi = newest.items[0] ? assetTime(newest.items[0]) : 0;
-  if (!hi) return [];
-  const windows = Array.from({ length: 12 }, () => new Date(lo + Math.random() * (hi - lo)).toISOString());
-  const pages = await Promise.all(windows.map((takenAfter) => im.search.metadata({ type: "IMAGE", order: "asc", size: 8, takenAfter }).then((r) => r.items, () => [])));
-  return usable(pages.flat());
+  const pages = await Promise.all(groups.map(async (g) => {
+    const q = { ...base, ...g };
+    const [oldest, newest] = await Promise.all([
+      im.search.metadata({ ...q, order: "asc", size: 1 }),
+      im.search.metadata({ ...q, order: "desc", size: 1 }),
+    ]);
+    const lo = oldest.items[0] ? assetTime(oldest.items[0]) : 0;
+    const hi = newest.items[0] ? assetTime(newest.items[0]) : 0;
+    if (!hi) return [];
+    const windows = Array.from({ length: Math.max(3, Math.ceil(12 / groups.length)) }, () => new Date(lo + Math.random() * (hi - lo)).toISOString());
+    const got = await Promise.all(windows.map((takenAfter) => im.search.metadata({ ...q, order: "asc", size: 8, takenAfter }).then((r) => r.items, () => [])));
+    return got.flat();
+  }));
+  return dedupe(pages.flat());
+}
+
+const peopleInCache = new Map<string, Promise<{ id: string }[]>>();
+/** Who's in a photo (for the people filters, when the search result didn't say). */
+export function peopleIn(assetId: string): Promise<{ id: string }[]> {
+  let p = peopleInCache.get(assetId);
+  if (!p) {
+    p = ctx().immich.assets.get(assetId).then((a) => (a.people ?? []).map((x) => ({ id: x.id })));
+    p.catch(() => peopleInCache.delete(assetId));
+    peopleInCache.set(assetId, p);
+  }
+  return p;
+}
+
+// ---------- filter choices ----------
+
+let yearsPromise: Promise<{ from: number; to: number } | null> | null = null;
+/** The years the library spans (for the time period filter). */
+export function libraryYears(): Promise<{ from: number; to: number } | null> {
+  yearsPromise ??= (async () => {
+    const search = ctx().immich.search.metadata;
+    const [oldest, newest] = await Promise.all([
+      search({ type: "IMAGE", order: "asc", size: 1 }),
+      search({ type: "IMAGE", order: "desc", size: 1 }),
+    ]);
+    const a = oldest.items[0], b = newest.items[0];
+    if (!a || !b) return null;
+    return { from: new Date(assetDate(a)).getUTCFullYear(), to: new Date(assetDate(b)).getUTCFullYear() };
+  })();
+  yearsPromise.catch(() => (yearsPromise = null));
+  return yearsPromise;
+}
+
+let countriesPromise: Promise<string[]> | null = null;
+/** Countries photos were taken in, from Immich's search suggestions. Empty if unavailable. */
+export function countries(): Promise<string[]> {
+  countriesPromise ??= ctx().immich
+    .request<string[]>("GET", "/search/suggestions", { query: { type: "country" } })
+    .then((r) => (Array.isArray(r) ? r.filter((x): x is string => typeof x === "string" && !!x.trim()) : []).sort((a, b) => a.localeCompare(b)), () => []);
+  return countriesPromise;
 }

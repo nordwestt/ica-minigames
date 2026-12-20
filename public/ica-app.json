@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/nordwestt/immich-community-apps/main/packages/manifest/ica-app.schema.json",
   "id": "ica-minigames",
   "name": "Minigames",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Silly little games made from your own photos: put pictures in the right order, guess who has more photos, and unmask the mystery person.",
   "author": "Immich Community Apps",
   "license": "MIT",

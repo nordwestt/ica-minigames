@@ -39,11 +39,17 @@ export async function saveMysteryResult(won: boolean, guesses: number, daily: st
   return s;
 }
 
-/** The daily puzzle's guesses (person ids), so reloading the page doesn't reset it. */
+/**
+ * The daily puzzle's suspect and guesses (person ids), so reloading the page doesn't reset it. The suspect is kept
+ * so that changing the filters mid-puzzle doesn't swap it for someone else. Older versions saved only the guesses.
+ */
+export interface DailyProgress { secret: string | null; guesses: string[] }
 export const dailyKey = (day: string) => `mystery:daily:${day}`;
-export async function getDaily(day: string): Promise<string[]> {
-  return (await ctx().storage.get<string[]>(dailyKey(day)).catch(() => undefined)) ?? [];
+export async function getDaily(day: string): Promise<DailyProgress> {
+  const v = await ctx().storage.get<string[] | DailyProgress>(dailyKey(day)).catch(() => undefined);
+  if (Array.isArray(v)) return { secret: null, guesses: v };
+  return { secret: typeof v?.secret === "string" ? v.secret : null, guesses: Array.isArray(v?.guesses) ? v.guesses : [] };
 }
-export async function setDaily(day: string, guesses: string[]): Promise<void> {
-  await ctx().storage.set(dailyKey(day), guesses).catch(() => undefined);
+export async function setDaily(day: string, progress: DailyProgress): Promise<void> {
+  await ctx().storage.set(dailyKey(day), progress).catch(() => undefined);
 }

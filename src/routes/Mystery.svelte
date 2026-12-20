@@ -2,7 +2,10 @@
   import { onMount, tick } from "svelte";
   import { ctx, navigate, settings } from "../lib/app.svelte.ts";
   import { details, players, portrait, type Player, type PlayerDetails } from "../lib/immich.ts";
-  import { ageOn, blurFor, compareInitial, compareNum, comparePlace, dayKey, emojiRow, hash, initial, pick, type Clue } from "../lib/logic.ts";
+  import { activeFilters, ageOn, blurFor, compareInitial, compareNum, comparePlace, dayKey, emojiRow, hash, initial, pick, visiblePeople, type Clue } from "../lib/logic.ts";
+  import { filters, loadFilters } from "../lib/filters.svelte.ts";
+  import FilterButton from "../components/FilterButton.svelte";
+  import FilterPanel from "../components/FilterPanel.svelte";
   import { getDaily, getMysteryStats, saveMysteryResult, setDaily, type MysteryStats } from "../lib/scores.ts";
   import { sfx } from "../lib/sound.ts";
   import { confetti } from "../lib/confetti.ts";
@@ -19,6 +22,9 @@
   let phase = $state<"loading" | "playing" | "won" | "lost" | "few" | "error">("loading");
   let error = $state("");
   let pool: Player[] = [];
+  /** Everyone with enough photos, before the filters. */
+  let everyone = $state<Player[]>([]);
+  let showFilters = $state(false);
   let secret = $state<Player | null>(null);
   let secretD: PlayerDetails | null = null;
   let rows = $state<Row[]>([]);
@@ -49,15 +55,19 @@
     phase = "loading";
     rows = []; query = ""; animateFrom = 0;
     try {
-      const all = await players();
-      pool = all.filter((p) => p.photos >= settings().minPhotos).sort((a, b) => a.id.localeCompare(b.id));
+      const [all, f] = await Promise.all([players(), loadFilters()]);
+      everyone = all.filter((p) => p.photos >= settings().minPhotos).sort((a, b) => a.id.localeCompare(b.id));
+      pool = visiblePeople(everyone, f);
+      const saved = m === "daily" ? await getDaily(today) : null;
+      // A daily that's under way keeps its suspect, whatever the filters say now (so they can't reroll it).
+      const kept = saved?.secret && saved.guesses.length ? everyone.find((p) => p.id === saved.secret) : undefined;
+      if (kept && !pool.includes(kept)) pool = [...pool, kept].sort((a, b) => a.id.localeCompare(b.id));
       if (pool.length < 3) { phase = "few"; return; }
-      secret = m === "daily" ? pool[hash(`${today}:${c.user?.id ?? ""}`) % pool.length]! : pick(pool.filter((p) => p.id !== secret?.id));
+      secret = m === "daily" ? (kept ?? pool[hash(`${today}:${c.user?.id ?? ""}`) % pool.length]!) : pick(pool.filter((p) => p.id !== secret?.id));
       secretD = await details(secret.id);
       void portrait(secret.id);
-      if (m === "daily") {
-        const saved = await getDaily(today);
-        const ps = saved.map((id) => pool.find((p) => p.id === id)).filter((p): p is Player => !!p);
+      if (saved) {
+        const ps = saved.guesses.map((id) => everyone.find((p) => p.id === id)).filter((p): p is Player => !!p);
         rows = await Promise.all(ps.map(makeRow));
         animateFrom = rows.length;
         const won = rows.some((r) => r.p.id === secret!.id);
@@ -93,7 +103,7 @@
       const row = await makeRow(p);
       animateFrom = rows.length;
       rows = [...rows, row];
-      if (mode === "daily") void setDaily(today, rows.map((r) => r.p.id));
+      if (mode === "daily") void setDaily(today, { secret: secret!.id, guesses: rows.map((r) => r.p.id) });
       cols.forEach((_, i) => setTimeout(() => sfx(row.cells[i]!.clue.verdict === "exact" ? "good" : "tick"), 150 + i * 160));
       const won = p.id === secret!.id;
       if (won || rows.length >= MAX) {
@@ -149,9 +159,12 @@
       <h1>🕵️ Mystery <span class="grad">Mug</span></h1>
       <p class="ica-muted">Someone from your photos is hiding. You have {MAX} guesses.</p>
     </div>
-    <div class="modes" role="group" aria-label="Game mode">
-      <button type="button" aria-pressed={mode === "daily"} onclick={() => load("daily")}>📅 Daily</button>
-      <button type="button" aria-pressed={mode === "random"} onclick={() => load("random")}>🎲 Random</button>
+    <div class="ica-row">
+      <FilterButton mode="people" onclick={() => (showFilters = true)} />
+      <div class="modes" role="group" aria-label="Game mode">
+        <button type="button" aria-pressed={mode === "daily"} onclick={() => load("daily")}>📅 Daily</button>
+        <button type="button" aria-pressed={mode === "random"} onclick={() => load("random")}>🎲 Random</button>
+      </div>
     </div>
   </header>
 
@@ -163,7 +176,12 @@
     <div class="center-msg">
       <span class="emoji">🤷</span>
       <p><b>Not enough suspects.</b></p>
-      <p class="ica-muted">Name at least three people in Immich (People → click a face → add a name) and come back.</p>
+      {#if everyone.length >= 3 && activeFilters(filters.value, "people")}
+        <p class="ica-muted">Your filters leave out too many people. This game needs at least three.</p>
+        <button type="button" class="ica-btn fun" onclick={() => (showFilters = true)}>🎛️ Change filters</button>
+      {:else}
+        <p class="ica-muted">Name at least three people in Immich (People → click a face → add a name) and come back.</p>
+      {/if}
     </div>
   {:else if secret}
     <div class="stage">
@@ -263,6 +281,10 @@
     {/if}
   {/if}
 </div>
+
+{#if showFilters}
+  <FilterPanel mode="people" need={3} onclose={() => (showFilters = false)} onapply={() => load(mode)} />
+{/if}
 
 <style>
   .modes { display: inline-flex; padding: 4px; border-radius: 999px; background: var(--ica-surface); border: 1px solid var(--ica-border); }

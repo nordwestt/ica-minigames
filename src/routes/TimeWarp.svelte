@@ -3,8 +3,11 @@
   import { onMount, tick } from "svelte";
   import { flip } from "svelte/animate";
   import { ctx, navigate, settings } from "../lib/app.svelte.ts";
-  import { assetDate, assetTime, randomPhotos } from "../lib/immich.ts";
-  import { chronological, inOrder, pick, pickSpread, roundScore } from "../lib/logic.ts";
+  import { assetDate, assetTime, peopleIn, randomPhotos } from "../lib/immich.ts";
+  import { activeFilters, allowedPhoto, chronological, inOrder, pick, pickSpread, roundScore } from "../lib/logic.ts";
+  import { filters, loadFilters } from "../lib/filters.svelte.ts";
+  import FilterButton from "../components/FilterButton.svelte";
+  import FilterPanel from "../components/FilterPanel.svelte";
   import { saveScore } from "../lib/scores.ts";
   import { sfx } from "../lib/sound.ts";
   import { confetti } from "../lib/confetti.ts";
@@ -25,6 +28,11 @@
   let error = $state("");
   let pool: Asset[] = [];
   const used = new Set<string>();
+  /** Who's in a photo, looked up for the left-out list when the search didn't say. */
+  const known = new Map<string, { id: string }[]>();
+  /** The filters match too few photos to fill another round. */
+  let tooFew = $state(false);
+  let showFilters = $state(false);
 
   let round = $state(1);
   let order = $state<Asset[]>([]);
@@ -47,7 +55,10 @@
 
   onMount(() => {
     c.ui.setTitle("Time Warp");
-    void c.storage.get<Level>("tw:level").then((l) => { if (l && l in LEVELS) level = l; start(); }, () => start());
+    void Promise.all([
+      c.storage.get<Level>("tw:level").then((l) => { if (l && l in LEVELS) level = l; }, () => undefined),
+      loadFilters(),
+    ]).then(() => start());
   });
 
   async function start() {
@@ -57,17 +68,38 @@
 
   async function newRound() {
     phase = "loading";
-    hits = {}; shown = {}; comment = ""; roundPts = 0; zoomedId = null;
+    hits = {}; shown = {}; comment = ""; roundPts = 0; zoomedId = null; tooFew = false;
     try {
       const { n, gap } = LEVELS[level];
-      let fresh = pool.filter((a) => !used.has(a.id));
+      const f = filters.value;
+      const ok = (a: Asset) => allowedPhoto(a.people ?? known.get(a.id), f);
+      const freshOnes = () => pool.filter((a) => !used.has(a.id) && ok(a) !== false);
+      let fresh = freshOnes();
       if (fresh.length < n * 3) {
-        pool = [...pool, ...(await randomPhotos(150))];
-        fresh = pool.filter((a) => !used.has(a.id));
+        const have = new Set(pool.map((a) => a.id));
+        pool = [...pool, ...(await randomPhotos(150, f)).filter((a) => !have.has(a.id))];
+        fresh = freshOnes();
       }
-      const chosen = pickSpread(fresh.map(dated), n, gap);
+      // With people left out, check who's really in the photos before dealing them (search results can leave
+      // people out). Swap out any that fail and deal again.
+      let chosen = pickSpread(fresh.map(dated), n, gap);
+      for (let tries = 0; chosen && f.hidden.length && tries < 10; tries++) {
+        const check = chosen.filter((x) => !known.has(x.id));
+        const found = await Promise.all(check.map((x) => peopleIn(x.id).catch(() => undefined)));
+        check.forEach((x, i) => { if (found[i]) known.set(x.id, found[i]); });
+        if (chosen.every((x) => ok(x.a) === true)) break;
+        fresh = freshOnes().filter((a) => ok(a) === true || !known.has(a.id));
+        chosen = pickSpread(fresh.map(dated), n, gap);
+      }
+      if (chosen && f.hidden.length && !chosen.every((x) => ok(x.a) === true)) chosen = null;
       if (!chosen) {
-        error = fresh.length ? "Couldn't find enough photos with different dates. Try an easier level?" : "No photos found. Upload some to Immich first!";
+        const filtered = activeFilters(f, "photos") > 0;
+        tooFew = filtered;
+        error = filtered
+          ? used.size
+            ? "You've seen every photo that matches your filters. Widen them a bit to keep playing?"
+            : "Not enough photos match your filters. Try widening them?"
+          : fresh.length ? "Couldn't find enough photos with different dates. Try an easier level?" : "No photos found. Upload some to Immich first!";
         phase = "error";
         return;
       }
@@ -80,6 +112,13 @@
       error = describeError(e);
       phase = "error";
     }
+  }
+
+  /** New filters: forget the photos fetched for the old ones and start over. */
+  function filtersChanged() {
+    pool = [];
+    used.clear();
+    void start();
   }
 
   function setLevel(l: Level) {
@@ -260,6 +299,7 @@
       <p class="ica-muted">Put the photos in order from <b>oldest</b> to <b>newest</b>.</p>
     </div>
     <div class="ica-row">
+      <FilterButton mode="photos" onclick={() => (showFilters = true)} />
       <div class="levels" role="group" aria-label="Difficulty">
         {#each Object.entries(LEVELS) as [k, l] (k)}
           <button type="button" aria-pressed={level === k} title={l.hint} onclick={() => setLevel(k as Level)}>{l.label}</button>
@@ -273,7 +313,13 @@
   </header>
 
   {#if phase === "error"}
-    <div class="center-msg"><span class="emoji">🫥</span><p class="oops">{error}</p><button type="button" class="ica-btn fun" onclick={() => start()}>Try again</button></div>
+    <div class="center-msg">
+      <span class="emoji">🫥</span><p class="oops">{error}</p>
+      <div class="ica-row center">
+        {#if tooFew}<button type="button" class="ica-btn fun" onclick={() => (showFilters = true)}>🎛️ Change filters</button>{/if}
+        <button type="button" class="ica-btn" class:fun={!tooFew} onclick={() => { if (tooFew) used.clear(); void start(); }}>{tooFew && used.size ? "Start over" : "Try again"}</button>
+      </div>
+    </div>
   {:else if phase === "loading"}
     <div class="center-msg"><span class="emoji spin">⏳</span><p class="ica-muted">Rummaging through your timeline…</p></div>
   {:else if phase === "over"}
@@ -345,6 +391,9 @@
     <button type="button" class="arrow next" aria-label="Next photo" onclick={() => browse(1)}>›</button>
     {#if shown[zoomed.id]}<p class="lb-date">{fmt(zoomed)}</p>{/if}
   </div>
+{/if}
+{#if showFilters}
+  <FilterPanel mode="photos" onclose={() => (showFilters = false)} onapply={filtersChanged} />
 {/if}
 <svelte:window onkeydown={windowKey} />
 

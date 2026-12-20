@@ -6,11 +6,17 @@ Silly little games made from your own Immich photos and people. An Immich Commun
 - **📈 More or Fewer?**: higher/lower with the people you've named. Does the challenger appear in more or fewer photos than the champion? Their count rolls up, the winner moves across, and you keep going until you've lost three ❤️. Keys: ↑/M and ↓/F.
 - **🕵️ Mystery Mug**: Wordle-style "guess who" with up to 8 guesses. Every guess gets clue tiles comparing that person to the mystery person: 📸 photo count, 🐣 first seen, 👋 last seen, 🎂 age (when birthdays are set), 📍 hangout (most common city in their recent photos) and 🔤 first letter. 🟩 means spot on, 🟨 close, and ⬆⬇ point towards the answer. A blurred polaroid of the mystery face gets sharper with every guess. There's one **Daily** suspect per day (progress survives a reload) and unlimited **Random** ones, with a streak and guess distribution.
 
-High scores, streaks and the daily puzzle are kept in app storage. Faces are cropped from photos using Immich's face boxes. Synthesized sound effects and confetti can be switched off in *Settings & data*, and so can the minimum photo count for people to be included (default 3). It follows the host's light and dark themes, works on narrow screens and respects `prefers-reduced-motion`.
+**🎛️ Filters** (the button at the top of each game) choose which pictures show up, and are saved per user:
+
+- **Who can show up** (every game): untick people you'd rather not see. They're left out of More or Fewer and Mystery Mug, and Time Warp skips any photo they're in. People named later are included automatically. The games say so if the filters leave too few people to play (2 for More or Fewer, 3 for Mystery Mug).
+- **Time Warp only**: a time period (from/to year), only photos of certain people (any of them), a country (from Immich's search suggestions) and favourites only. Narrow filters make the photos' dates closer together, so the game gets harder rather than easier. If the filters match too few photos, it says so and offers to change them.
+- Changing the filters starts a new game. A **Daily** Mystery Mug that's under way keeps its suspect, so the filters can't be used to reroll it.
+
+High scores, streaks, filters and the daily puzzle are kept in app storage. Faces are cropped from photos using Immich's face boxes. Synthesized sound effects and confetti can be switched off in *Settings & data*, and so can the minimum photo count for people to be included (default 3). It follows the host's light and dark themes, works on narrow screens and respects `prefers-reduced-motion`.
 
 ## Permissions
 
-`asset.read` (search, random photos, face boxes in asset details), `asset.view` (thumbnails), `person.read` (the people list), `person.statistics` (photo counts per person), `face.read` (fallback for face boxes when asset details don't include them). The app reads only. It never changes anything in Immich.
+`asset.read` (search, random photos, country suggestions for the filters, face boxes and people in asset details), `asset.view` (thumbnails), `person.read` (the people list), `person.statistics` (photo counts per person), `face.read` (fallback for face boxes when asset details don't include them). The app reads only. It never changes anything in Immich.
 
 ## Develop
 
@@ -25,7 +31,7 @@ pnpm run pack      # → ica-app.zip, upload in ICA → Add apps → Upload .zip
 
 Use `pnpm run pack`, not `pnpm pack`: pnpm's built-in `pack` command wins over the script and makes an npm tarball instead.
 
-`pnpm mock` needs the [ICA repository](https://github.com/nordwestt/immich-community-apps) checked out next to this one. `dev/mock-immich-people.ts` wraps its `dev/mock-immich` and adds people, faces, statistics, `search/random` and date/person filters for metadata search. The thumbnails are SVG cartoons with faces drawn where the face boxes are, so the face crops can be checked.
+`pnpm mock` needs the [ICA repository](https://github.com/nordwestt/immich-community-apps) checked out next to this one. `dev/mock-immich-people.ts` wraps its `dev/mock-immich` and adds people, faces, statistics, `search/random`, `search/suggestions` (countries) and date/person/place/favourite filters for both searches (every sixth photo is a favourite). The thumbnails are SVG cartoons with faces drawn where the face boxes are, so the face crops can be checked.
 
 Stack: Svelte 5 + Vite, with `connect()` from the SDK (about 38 KB gzipped in total).
 
@@ -37,8 +43,10 @@ Stack: Svelte 5 + Vite, with `connect()` from the SDK (about 38 KB gzipped in to
 | `src/routes/MoreOrFewer.svelte` | Higher/lower with people's photo counts |
 | `src/routes/Mystery.svelte` | Guess-who with comparative clues, daily and random modes |
 | `src/components/Face.svelte` | A person's face cropped from one of their photos (falls back to their initial) |
+| `src/components/FilterPanel.svelte`, `FilterButton.svelte` | The Filters dialog and the button (with a count of active filters) in each game's header |
+| `src/lib/filters.svelte.ts` | The saved filters, shared by every game |
 | `src/lib/immich.ts` | People, photo counts, per-person details, face boxes and random photos, all cached |
-| `src/lib/logic.ts` | Pure game logic: seeded RNG, spread-out photo picking, scoring and clue comparisons |
+| `src/lib/logic.ts` | Pure game logic: seeded RNG, spread-out photo picking, scoring, clue comparisons and filter rules |
 | `src/lib/scores.ts`, `sound.ts`, `confetti.ts` | Records in `ctx.storage`, WebAudio bleeps and confetti |
 
 ## Release

@@ -156,3 +156,74 @@ export function nextChallenger<T extends { id: string; photos: number }>(people:
   const distinct = pool.filter((p) => p.photos !== current.photos);
   return pick(distinct.length ? distinct : pool, rng);
 }
+
+// ---------- Filters ----------
+
+/**
+ * What the player wants to see. `hidden` applies to every game: those people are left out of the people games and
+ * their photos out of Time Warp. The rest narrows Time Warp's photos.
+ */
+export interface Filters {
+  /** People left out of every game. Kept as a deny list, so people named later are included by default. */
+  hidden: string[];
+  /** Time Warp: years to take photos from (inclusive). null = no limit. */
+  fromYear: number | null;
+  toYear: number | null;
+  /** Time Warp: only photos with at least one of these people. Empty = anyone (or no one). */
+  people: string[];
+  /** Time Warp: only photos taken in this country. */
+  country: string | null;
+  /** Time Warp: only favourites. */
+  favorites: boolean;
+}
+
+const year = (y: unknown): number | null => {
+  const n = Math.trunc(Number(y));
+  return y != null && y !== "" && Number.isFinite(n) && n > 1800 && n < 3000 ? n : null;
+};
+const ids = (xs: unknown): string[] => (Array.isArray(xs) ? [...new Set(xs.filter((x): x is string => typeof x === "string" && !!x))] : []);
+
+/** Cleans up saved (possibly old or hand-edited) filters. Swaps the years if they're the wrong way round. */
+export function normalizeFilters(f: Partial<Filters> | null | undefined): Filters {
+  let fromYear = year(f?.fromYear), toYear = year(f?.toYear);
+  if (fromYear != null && toYear != null && fromYear > toYear) [fromYear, toYear] = [toYear, fromYear];
+  const hidden = ids(f?.hidden);
+  return {
+    hidden,
+    fromYear,
+    toYear,
+    people: ids(f?.people).filter((id) => !hidden.includes(id)),
+    country: typeof f?.country === "string" && f.country.trim() ? f.country.trim() : null,
+    favorites: f?.favorites === true,
+  };
+}
+
+/** How many filters are switched on for a game (for the badge on the Filters button). */
+export function activeFilters(f: Filters, game: "photos" | "people"): number {
+  const people = f.hidden.length ? 1 : 0;
+  if (game === "people") return people;
+  return people + (f.fromYear != null || f.toYear != null ? 1 : 0) + (f.people.length ? 1 : 0) + (f.country ? 1 : 0) + (f.favorites ? 1 : 0);
+}
+
+/** Immich search filters for Time Warp's photos (the people deny list is applied afterwards, see `allowedPhoto`). */
+export function photoSearch(f: Filters): { takenAfter?: string; takenBefore?: string; country?: string; isFavorite?: true } {
+  const out: ReturnType<typeof photoSearch> = {};
+  if (f.fromYear != null) out.takenAfter = new Date(Date.UTC(f.fromYear, 0, 1)).toISOString();
+  if (f.toYear != null) out.takenBefore = new Date(Date.UTC(f.toYear, 11, 31, 23, 59, 59, 999)).toISOString();
+  if (f.country) out.country = f.country;
+  if (f.favorites) out.isFavorite = true;
+  return out;
+}
+
+/**
+ * Whether a photo passes the left-out list. `people` is who's in it, or undefined when unknown (then "unknown": look
+ * it up before showing the photo). "Only photos of" is left to the search itself.
+ */
+export function allowedPhoto(people: readonly { id: string }[] | undefined, f: Filters): boolean | "unknown" {
+  if (!f.hidden.length) return true;
+  if (!people) return "unknown";
+  return !people.some((p) => f.hidden.includes(p.id));
+}
+
+/** The people games' pool: everyone not left out. */
+export const visiblePeople = <T extends { id: string }>(people: readonly T[], f: Filters): T[] => people.filter((p) => !f.hidden.includes(p.id));

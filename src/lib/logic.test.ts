@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ageOn, blurFor, chronological, compareInitial, compareNum, comparePlace, inOrder, emojiRow, nextChallenger, pickSpread, roundScore, seeded, shuffle } from "./logic.ts";
+import { activeFilters, ageOn, allowedPhoto, blurFor, chronological, compareInitial, compareNum, comparePlace, inOrder, emojiRow, nextChallenger, normalizeFilters, photoSearch, pickSpread, roundScore, seeded, shuffle, visiblePeople } from "./logic.ts";
 
 const DAY = 86_400_000;
 
@@ -78,4 +78,36 @@ test("nextChallenger avoids the champion, recent faces and ties", () => {
     assert.equal(n.id, "d");
   }
   assert.equal(nextChallenger([ps[0]!], ps[0]!, []), null);
+});
+
+test("normalizeFilters fills defaults, swaps years and drops left-out people from the featured list", () => {
+  assert.deepEqual(normalizeFilters(undefined), { hidden: [], fromYear: null, toYear: null, people: [], country: null, favorites: false });
+  const f = normalizeFilters({ hidden: ["a", "a", 3 as unknown as string], fromYear: 2020, toYear: 2012, people: ["a", "b"], country: "  ", favorites: true });
+  assert.deepEqual(f, { hidden: ["a"], fromYear: 2012, toYear: 2020, people: ["b"], country: null, favorites: true });
+  assert.equal(normalizeFilters({ fromYear: "" as unknown as number }).fromYear, null);
+});
+
+test("photoSearch covers whole years", () => {
+  const s = photoSearch(normalizeFilters({ fromYear: 2015, toYear: 2015, country: "Norway" }));
+  assert.equal(s.takenAfter, "2015-01-01T00:00:00.000Z");
+  assert.equal(s.takenBefore, "2015-12-31T23:59:59.999Z");
+  assert.equal(s.country, "Norway");
+  assert.equal(s.isFavorite, undefined);
+  assert.deepEqual(photoSearch(normalizeFilters({})), {});
+});
+
+test("allowedPhoto skips photos with left-out people", () => {
+  const f = normalizeFilters({ hidden: ["x"], people: ["a"] });
+  assert.equal(allowedPhoto([{ id: "a" }], f), true);
+  assert.equal(allowedPhoto([{ id: "a" }, { id: "x" }], f), false);
+  assert.equal(allowedPhoto([], f), true);
+  assert.equal(allowedPhoto(undefined, f), "unknown");
+  assert.equal(allowedPhoto(undefined, normalizeFilters({ people: ["a"] })), true);
+});
+
+test("activeFilters and visiblePeople", () => {
+  const f = normalizeFilters({ hidden: ["x", "y"], fromYear: 2010, favorites: true });
+  assert.equal(activeFilters(f, "people"), 1);
+  assert.equal(activeFilters(f, "photos"), 3);
+  assert.deepEqual(visiblePeople([{ id: "x" }, { id: "z" }], f), [{ id: "z" }]);
 });

@@ -6,7 +6,8 @@
  *
  * Adds (and replaces upstream for): GET /people, GET /people/:id/statistics, GET /faces?id=, GET /assets/:id (with
  * people + face boxes), GET /assets/:id/thumbnail (SVG with cartoon faces drawn where the face boxes are),
- * POST /search/metadata (personIds, takenAfter/Before, type, order, pagination) and POST /search/random.
+ * POST /search/metadata and POST /search/random (personIds, takenAfter/Before, city, country, isFavorite, withPeople,
+ * plus order and pagination for metadata) and GET /search/suggestions?type=country|city.
  * Everything else (login, API keys, users, server version) is handled by the upstream mock.
  */
 import http from "node:http";
@@ -37,7 +38,7 @@ const COUNTRY: Record<string, string> = { Rome: "Italy", Aarhus: "Denmark", Cope
 const SCENES = ["🏖️", "🎂", "🌲", "🏔️", "🍝", "🎄", "🚲", "🎡", "🏠", "⛵", "🌇", "🎈"];
 
 type Face = { personId: string; x1: number; y1: number; x2: number; y2: number };
-type MockAsset = { id: string; time: string; city: string; scene: string; hue: number; faces: Face[]; w: number; h: number };
+type MockAsset = { id: string; time: string; city: string; scene: string; hue: number; faces: Face[]; w: number; h: number; favorite: boolean };
 const W = 1600, H = 1200;
 const ASSETS: MockAsset[] = [];
 for (let i = 0; i < 420; i++) {
@@ -61,16 +62,17 @@ for (let i = 0; i < 420; i++) {
     return { personId: p.id, x1: Math.round(cx - size / 2), y1: Math.round(cy - size / 2), x2: Math.round(cx + size / 2), y2: Math.round(cy + size / 2) };
   });
   const city = inPhoto[0] && rnd() < 0.7 ? inPhoto[0].city : ["Copenhagen", "Oslo", "Berlin", "Rome", "Paris", "Aarhus"][Math.floor(rnd() * 6)]!;
-  ASSETS.push({ id: uuid(10_000 + i), time: new Date(t).toISOString(), city, scene: SCENES[Math.floor(rnd() * SCENES.length)]!, hue: (i * 67) % 360, faces, w: W, h: H });
+  ASSETS.push({ id: uuid(10_000 + i), time: new Date(t).toISOString(), city, scene: SCENES[Math.floor(rnd() * SCENES.length)]!, hue: (i * 67) % 360, faces, w: W, h: H, favorite: i % 6 === 0 });
 }
 
 const person = (id: string) => PEOPLE.find((p) => p.id === id);
 const personDto = (p: (typeof PEOPLE)[number]) => ({ id: p.id, name: p.name, birthDate: p.birthDate, thumbnailPath: "", isHidden: false, isFavorite: false, updatedAt: "2026-01-01T00:00:00.000Z" });
 const faceDto = (a: MockAsset, f: Face) => ({ id: `${a.id}:${f.personId}`, imageWidth: a.w, imageHeight: a.h, boundingBoxX1: f.x1, boundingBoxY1: f.y1, boundingBoxX2: f.x2, boundingBoxY2: f.y2, sourceType: "machine-learning" });
 const assetDto = (a: MockAsset, withPeople = false) => ({
-  id: a.id, type: "IMAGE", originalFileName: `IMG_${a.id.slice(-4)}.jpg`, fileCreatedAt: a.time, localDateTime: a.time, isFavorite: false, isArchived: false, isTrashed: false, thumbhash: null,
+  id: a.id, type: "IMAGE", originalFileName: `IMG_${a.id.slice(-4)}.jpg`, fileCreatedAt: a.time, localDateTime: a.time, isFavorite: a.favorite, isArchived: false, isTrashed: false, thumbhash: null,
   exifInfo: { city: a.city, country: COUNTRY[a.city] ?? null, exifImageWidth: a.w, exifImageHeight: a.h, description: "" },
-  people: withPeople ? a.faces.map((f) => ({ ...personDto(person(f.personId)!), faces: [faceDto(a, f)] })) : [],
+  // Like Immich: people only when asked for (asset details always include them).
+  ...(withPeople ? { people: a.faces.map((f) => ({ ...personDto(person(f.personId)!), faces: [faceDto(a, f)] })) } : {}),
 });
 
 function svg(a: MockAsset): string {
@@ -105,7 +107,8 @@ const server = http.createServer(async (req, res) => {
   const method = req.method ?? "GET";
   const ours =
     (method === "GET" && /^\/(people(\/[^/]+(\/statistics)?)?|faces|assets\/[^/]+(\/thumbnail)?)$/.test(path)) ||
-    (method === "POST" && /^\/search\/(metadata|random)$/.test(path));
+    (method === "POST" && /^\/search\/(metadata|random)$/.test(path)) ||
+    (method === "GET" && path === "/search/suggestions");
   if (!ours || path === "/assets/statistics") return upstream(req, res);
 
   const send = (status: number, body: unknown, type = "application/json") => { res.writeHead(status, { "content-type": type }); res.end(type === "application/json" ? JSON.stringify(body) : (body as string)); };
@@ -158,21 +161,29 @@ const server = http.createServer(async (req, res) => {
     const a = ASSETS.find((a) => a.id === m![1]);
     return a ? send(200, assetDto(a, true)) : fail(400, "Asset not found");
   }
+  const matches = (a: MockAsset) =>
+    (!Array.isArray(body.personIds) || body.personIds.every((id: string) => a.faces.some((f) => f.personId === id))) &&
+    (!body.takenAfter || a.time >= new Date(body.takenAfter).toISOString()) &&
+    (!body.takenBefore || a.time <= new Date(body.takenBefore).toISOString()) &&
+    (!body.city || a.city === body.city) &&
+    (!body.country || COUNTRY[a.city] === body.country) &&
+    (body.isFavorite === undefined || a.favorite === body.isFavorite);
   if (method === "POST" && path === "/search/metadata") {
     if (!need("asset.read")) return;
-    let items = ASSETS.filter((a) =>
-      (!Array.isArray(body.personIds) || body.personIds.every((id: string) => a.faces.some((f) => f.personId === id))) &&
-      (!body.takenAfter || a.time >= new Date(body.takenAfter).toISOString()) &&
-      (!body.takenBefore || a.time <= new Date(body.takenBefore).toISOString()) &&
-      (!body.city || a.city === body.city));
-    items = [...items].sort((x, y) => (body.order === "asc" ? 1 : -1) * x.time.localeCompare(y.time));
-    return send(200, { albums: page([], 1, 1), assets: page(items.map((a) => assetDto(a)), Math.max(1, Number(body.page ?? 1)), Math.min(Number(body.size ?? 250), 1000)) });
+    const items = ASSETS.filter(matches).sort((x, y) => (body.order === "asc" ? 1 : -1) * x.time.localeCompare(y.time));
+    return send(200, { albums: page([], 1, 1), assets: page(items.map((a) => assetDto(a, !!body.withPeople)), Math.max(1, Number(body.page ?? 1)), Math.min(Number(body.size ?? 250), 1000)) });
   }
   if (method === "POST" && path === "/search/random") {
     if (!need("asset.read")) return;
     const size = Math.min(Number(body.size ?? 250), 1000);
-    const shuffled = [...ASSETS].sort(() => Math.random() - 0.5).slice(0, size);
-    return send(200, shuffled.map((a) => assetDto(a)));
+    const shuffled = ASSETS.filter(matches).sort(() => Math.random() - 0.5).slice(0, size);
+    return send(200, shuffled.map((a) => assetDto(a, !!body.withPeople)));
+  }
+  if (method === "GET" && path === "/search/suggestions") {
+    if (!need("asset.read")) return;
+    const type = url.searchParams.get("type");
+    const values = type === "country" ? Object.values(COUNTRY) : type === "city" ? ASSETS.map((a) => a.city) : null;
+    return values ? send(200, [...new Set(values)].sort()) : upstream(req, res);
   }
   return upstream(req, res);
 });
